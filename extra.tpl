@@ -18,57 +18,103 @@
 export MLFLOW_TRACKING_URI=databricks
 export DATABRICKS_HOST="op://Private/GYG/databricks_host"
 
-# AWS CodeArtifact token. Cached on disk for 10h so subsequent shells start
-# instantly. Token is refreshed automatically on cache miss / expiry; run
-# `ca-refresh` to force a refresh after AWS SSO re-login.
-_CA_CACHE_FILE="${TMPDIR:-/tmp}/codeartifact-token-${USER}"
+# AWS CodeArtifact token. Rule: shell start never fetches, it only reads the
+# cache. AWS credentials here come from a sign-in helper; when its session has
+# expired, any `aws` call opens a browser sign-in and waits up to a minute,
+# which would hang every new shell. `ca-refresh` is the only command that
+# fetches; a preexec hook carries a refresh from one terminal to every other
+# open shell.
+# Cache folder must be ours: macOS TMPDIR is per-user, else ~/.cache, because
+# another local user could plant these names in a shared /tmp.
+_CA_CACHE_DIR="${TMPDIR:-/tmp}"
+[[ -O $_CA_CACHE_DIR ]] || _CA_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
+_CA_CACHE_FILE="${_CA_CACHE_DIR%/}/codeartifact-token-${USER}"
 _CA_CACHE_TTL=36000   # 10h
-
 _CA_AWS_PROFILE="op://Private/GYG/aws_profile"
 _CA_AWS_DOMAIN="op://Private/GYG/aws_codeartifact_domain"
 _CA_AWS_ACCOUNT="op://Private/GYG/aws_account_id"
+_CA_HINT_FILE="${_CA_CACHE_FILE}.hint"
+_CA_HINT_INTERVAL=3600   # at most one "expired" hint per hour, across shells
+typeset -g _ca_loaded_mtime=0   # cache mtime this shell last loaded
 
-_ca_token() {
-  if [[ -r "$_CA_CACHE_FILE" ]]; then
-    local mtime
-    mtime=$(stat -f %m "$_CA_CACHE_FILE" 2>/dev/null || stat -c %Y "$_CA_CACHE_FILE" 2>/dev/null)
-    if (( $(date +%s) - mtime < _CA_CACHE_TTL )); then
-      cat "$_CA_CACHE_FILE"
-      return 0
-    fi
-  fi
-  command -v aws >/dev/null || return 1
-  local token
-  token=$(aws codeartifact get-authorization-token \
-            --profile "$_CA_AWS_PROFILE" \
-            --domain "$_CA_AWS_DOMAIN" \
-            --domain-owner "$_CA_AWS_ACCOUNT" \
-            --query authorizationToken --output text 2>/dev/null) || return 1
-  printf '%s' "$token" > "$_CA_CACHE_FILE"
-  chmod 600 "$_CA_CACHE_FILE"
-  printf '%s' "$token"
+# Builtins only: no fork at shell start or at each prompt.
+zmodload zsh/datetime
+zmodload -F zsh/stat b:zstat
+
+# Set the caller's (local) REPLY to the mtime of $1; 1 if missing.
+_ca_mtime() {
+  local -a st
+  zstat -A st +mtime "$1" 2>/dev/null || return 1
+  REPLY=${st[@]}
+}
+
+_ca_export() {
+  export POETRY_HTTP_BASIC_CODEARTIFACT_USERNAME=aws
+  export POETRY_HTTP_BASIC_CODEARTIFACT_PASSWORD="$1"
+  export CODEARTIFACT_AUTH_TOKEN="$1"
+}
+
+# Export the cached token when fresh and valid; 1 otherwise. Only a regular
+# file we own: a FIFO planted there must not block shell start.
+_ca_load() {
+  setopt localoptions noxtrace   # keep the token out of `zsh -x` traces
+  local REPLY token
+  [[ -f $_CA_CACHE_FILE && -O $_CA_CACHE_FILE && -r $_CA_CACHE_FILE ]] || return 1
+  _ca_mtime "$_CA_CACHE_FILE" || return 1
+  _ca_loaded_mtime=$REPLY
+  (( EPOCHSECONDS - REPLY >= 0 && EPOCHSECONDS - REPLY < _CA_CACHE_TTL )) || return 1
+  token="$(<$_CA_CACHE_FILE)"
+  _ca_valid "$token" || return 1
+  _ca_export "$token"
+}
+
+_ca_hint() {
+  [[ -o interactive && -t 1 ]] || return 0
+  local REPLY
+  _ca_mtime "$_CA_HINT_FILE" && (( EPOCHSECONDS - REPLY < _CA_HINT_INTERVAL )) && return 0
+  { : >| "$_CA_HINT_FILE" } 2>/dev/null
+  printf '\033[33m⚠\033[0m CodeArtifact token missing or expired; run \033[1mca-refresh\033[0m\n'
+}
+
+_ca_valid() { [[ -n $1 && $1 != None && $1 != *[[:space:]]* ]] }
+
+# Atomic write: private temp file in the same folder, then rename over the cache.
+_ca_store() {
+  local tmp="${_CA_CACHE_FILE}.tmp.$$"
+  command rm -f -- "$tmp" || return 1
+  ( umask 077 && setopt noclobber && command mkdir -p -- "${_CA_CACHE_FILE:h}" \
+    && print -rn -- "$1" > "$tmp" ) || { command rm -f -- "$tmp"; return 1; }
+  command mv -f -- "$tmp" "$_CA_CACHE_FILE"
 }
 
 ca-refresh() {
-  rm -f "$_CA_CACHE_FILE"
-  if _t=$(_ca_token); then
-    export POETRY_HTTP_BASIC_CODEARTIFACT_USERNAME=aws
-    export POETRY_HTTP_BASIC_CODEARTIFACT_PASSWORD="$_t"
-    export CODEARTIFACT_AUTH_TOKEN="$_t"
-    echo "CodeArtifact token refreshed (valid ~10h)."
-    unset _t
-  else
-    echo "Failed to fetch CodeArtifact token. Did you run 'aws sso login'?" >&2
+  setopt localoptions noxtrace   # keep the token out of `zsh -x` traces
+  whence aws >/dev/null || { print -u2 "ca-refresh: aws CLI not found in PATH."; return 1; }
+  local token
+  token=$(aws codeartifact get-authorization-token --profile "$_CA_AWS_PROFILE" \
+    --domain "$_CA_AWS_DOMAIN" --domain-owner "$_CA_AWS_ACCOUNT" \
+    --query authorizationToken --output text)
+  if (( $? != 0 )) || ! _ca_valid "$token"; then
+    print -u2 "Could not fetch CodeArtifact token. If a browser sign-in opened, finish it within 60 s, then run ca-refresh again."
     return 1
   fi
+  _ca_store "$token" || { print -u2 "ca-refresh: could not write $_CA_CACHE_FILE"; return 1; }
+  _ca_load || { print -u2 "ca-refresh: could not read back $_CA_CACHE_FILE"; return 1; }
+  print "CodeArtifact token refreshed (good for $(( _CA_CACHE_TTL / 3600 )) h)."
 }
 
-if _t=$(_ca_token 2>/dev/null); then
-  export POETRY_HTTP_BASIC_CODEARTIFACT_USERNAME=aws
-  export POETRY_HTTP_BASIC_CODEARTIFACT_PASSWORD="$_t"
-  export CODEARTIFACT_AUTH_TOKEN="$_t"
-  unset _t
-fi
+# Re-load when another shell rewrote the cache. Runs before each command, not
+# at the prompt: the next command typed in an idle shell must already see the
+# new token. Must never fail or fork.
+_ca_preexec() {
+  local REPLY
+  _ca_mtime "$_CA_CACHE_FILE" && (( REPLY != _ca_loaded_mtime )) && _ca_load
+  return 0
+}
+
+_ca_load || _ca_hint
+autoload -Uz add-zsh-hook
+add-zsh-hook preexec _ca_preexec
 
 # =============================================================================
 # Personal secrets (optional — add your own, modeled on the GYG block above)
