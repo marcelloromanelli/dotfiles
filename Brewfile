@@ -9,6 +9,7 @@ brew "eza"                       # modern ls with icons + git status
 brew "fd"                        # friendlier find
 brew "fnm"                       # Fast Node Manager
 brew "fzf"                       # fuzzy finder; .zshrc wires up Ctrl-R / Ctrl-T
+brew "fzf-tab"                   # searchable Tab completion (loaded by .zshrc)
 brew "gh"                        # GitHub CLI
 brew "git-delta"                 # syntax-highlighted git diffs (used by .gitconfig)
 brew "jq"                        # JSON CLI (Claude Code status line)

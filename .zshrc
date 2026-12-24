@@ -1,7 +1,8 @@
 # =============================================================================
-# Homebrew (needed early so brew --prefix works for the rest of this file)
+# Homebrew (needed early: sets PATH and $HOMEBREW_PREFIX for the rest of this file)
 # =============================================================================
 eval "$(/opt/homebrew/bin/brew shellenv)"
+typeset -U path fpath   # keep only the first copy of each entry
 
 # =============================================================================
 # Local / work overrides (untracked). Sourced early so anything below can
@@ -42,7 +43,7 @@ plugins=(
 )
 
 # Make brew-installed zsh-completions discoverable BEFORE oh-my-zsh runs compinit
-FPATH="$(brew --prefix)/share/zsh-completions:$FPATH"
+FPATH="$HOMEBREW_PREFIX/share/zsh-completions:$FPATH"
 
 source "$ZSH/oh-my-zsh.sh"
 
@@ -64,12 +65,6 @@ setopt HIST_FIND_NO_DUPS      # skip dupes when searching (↑, Ctrl-R)
 # =============================================================================
 # Language version managers
 # =============================================================================
-# Use fnm only when Volta is unavailable; never activate both Node managers.
-FNM_PATH="/opt/homebrew/opt/fnm/bin"
-if [[ ! -x "$HOME/.volta/bin/volta" && -d "$FNM_PATH" ]]; then
-  eval "$(fnm env --use-on-cd)"
-fi
-
 # pyenv
 export PYENV_ROOT="$HOME/.pyenv"
 [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
@@ -103,6 +98,14 @@ if [[ -x "$HOME/.volta/bin/volta" ]]; then
   export PATH="$VOLTA_HOME/bin:$PATH"
 fi
 
+# fnm must come after the PATH additions above: ~/.local/bin holds another
+# tool's `node` and `npm`, which would otherwise hide the project's version.
+# Use fnm only when Volta is unavailable; never activate both Node managers.
+FNM_PATH="/opt/homebrew/opt/fnm/bin"
+if [[ ! -x "$HOME/.volta/bin/volta" && -d "$FNM_PATH" ]]; then
+  eval "$(fnm env --use-on-cd)"
+fi
+
 # Keep Codex in npm's user-local prefix, outside Volta's package toolchain.
 # Codex's built-in updater must use the same prefix as its launcher.
 codex() {
@@ -132,6 +135,14 @@ fi
 # fzf — Ctrl-R for history, Ctrl-T for files, ALT-c for cd
 if command -v fzf >/dev/null; then
   source <(fzf --zsh)
+  # Ctrl-T / Alt-C: search with fd (skips git-ignored files), preview on the side
+  if command -v fd >/dev/null; then
+    export FZF_DEFAULT_COMMAND='fd --type f --hidden --exclude .git'
+    export FZF_CTRL_T_COMMAND="$FZF_DEFAULT_COMMAND"
+    export FZF_ALT_C_COMMAND='fd --type d --hidden --exclude .git'
+  fi
+  command -v bat >/dev/null && export FZF_CTRL_T_OPTS="--preview 'bat --color=always --style=numbers --line-range=:200 {}'"
+  command -v eza >/dev/null && export FZF_ALT_C_OPTS="--preview 'eza --tree --level=2 --color=always {}'"
 fi
 
 # zoxide — smart cd that learns; `z <pattern>` jumps, `zi` is interactive
@@ -184,9 +195,18 @@ fi
 # =============================================================================
 # Personal aliases
 # =============================================================================
-alias zshconfig='${EDITOR:-vim} ~/.zshrc'
+# Cursor locally, vim over SSH. Use as ${=EDITOR}: zsh doesn't split "cursor --wait".
+if [[ -z "$EDITOR" ]]; then
+  if [[ -z "$SSH_CONNECTION" ]] && command -v cursor >/dev/null; then
+    export EDITOR='cursor --wait'
+  else
+    export EDITOR='vim'
+  fi
+fi
+
+alias zshconfig='${=EDITOR:-vim} ~/.zshrc'
 alias zshreload='source ~/.zshrc'
-alias starshipconfig='${EDITOR:-vim} ~/.config/starship.toml'
+alias starshipconfig='${=EDITOR:-vim} ~/.config/starship.toml'
 
 # Quick navigation
 alias ..='cd ..'
@@ -222,13 +242,24 @@ alias gloga='git log --graph --pretty=format:"%C(yellow)%h%Creset %C(cyan)%an%Cr
 # =============================================================================
 # zsh plugins (load order matters — syntax-highlighting MUST be last)
 # =============================================================================
-source "$(brew --prefix)/share/zsh-autosuggestions/zsh-autosuggestions.zsh"
+# fzf-tab — Tab opens a searchable list. Must load after compinit and fzf, before
+# the two plugins below.
+if [[ -r "$HOMEBREW_PREFIX/share/fzf-tab/fzf-tab.zsh" ]]; then
+  source "$HOMEBREW_PREFIX/share/fzf-tab/fzf-tab.zsh"
+  zstyle ':completion:*' menu no                    # let fzf-tab replace zsh's menu
+  zstyle ':completion:*:descriptions' format '[%d]' # group headings
+  zstyle ':fzf-tab:*' switch-group '<' '>'          # move between groups
+  zstyle ':fzf-tab:complete:(cd|z|ls|eza|cat|bat|less|cp|mv|vim|cursor):*' fzf-preview \
+    'if [[ -d $realpath ]]; then eza -1 --color=always $realpath; elif [[ -f $realpath ]]; then bat --color=always --style=numbers --line-range=:200 $realpath; fi'
+fi
+
+source "$HOMEBREW_PREFIX/share/zsh-autosuggestions/zsh-autosuggestions.zsh"
 ZSH_AUTOSUGGEST_STRATEGY=(history completion)
 # Accept the autosuggestion with Ctrl-Space (more ergonomic than the default →)
 bindkey '^ ' autosuggest-accept
 
 # syntax-highlighting MUST be sourced LAST (after all other plugins)
-source "$(brew --prefix)/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"
+source "$HOMEBREW_PREFIX/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"
 
 # =============================================================================
 # Smart terminal title
@@ -253,9 +284,11 @@ function _title_idle() {
 }
 
 function _title_running() {
+  setopt localoptions extendedglob   # the pattern below needs it
   local full_cmd="$1"
   # Strip env-var prefixes (FOO=bar baz) and take the first token (the program)
-  local cmd="${${(z)full_cmd}[(r)[^=]##]}"
+  local -a words=(${(z)full_cmd})   # an array, even for one-word commands
+  local cmd="${words[(r)[^=]##]}"
   cmd="${cmd:t}"   # basename, in case of full paths
   local dir="${PWD:t}"
   if _title_is_ssh; then
@@ -300,9 +333,9 @@ dots() {
       ) ;;
     edit)
       if [[ $# -eq 0 ]]; then
-        ( cd "$repo" && ${EDITOR:-vim} . )
+        ( cd "$repo" && ${=EDITOR:-vim} . )
       else
-        ${EDITOR:-vim} "$repo/$1"
+        ${=EDITOR:-vim} "$repo/$1"
       fi ;;
     diff)    git -C "$repo" diff "$@" ;;
     log)     git -C "$repo" log --oneline --decorate --graph -20 "$@" ;;
