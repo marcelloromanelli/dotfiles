@@ -13,7 +13,7 @@ fail=0
 
 # --- zsh syntax ----------------------------------------------------------------
 if command -v zsh >/dev/null; then
-  for f in .zshrc extra.tpl; do
+  for f in .zshrc extra.tpl codeartifact.zsh; do
     [[ -f "$f" ]] || continue
     if ! zsh -n "$f" 2>/dev/null; then
       echo "  ✗ zsh syntax error in $f"

@@ -194,6 +194,26 @@ cmd_macos() {
   "$script"
 }
 
+# Compare ~/.extra with extra.tpl. Prints variable names only, never values.
+check_extra() {
+  local extra="$HOME/.extra" name bad=0
+  local re='^(export )?[A-Za-z_][A-Za-z0-9_]*='
+  local fix="see 'op inject' at the top of extra.tpl (it replaces the whole file: back it up first)"
+  [[ -r "$extra" ]] || { warn "~/.extra missing"; return 1; }
+  while IFS= read -r name; do
+    if ! grep -qE "^(export )?${name}=" "$extra"; then
+      warn "~/.extra: $name is in extra.tpl but not set here"; bad=1
+    elif grep -qE "^(export )?${name}=[\"']?op://" "$extra"; then
+      warn "~/.extra: $name is an unresolved op:// reference"; bad=1
+    fi
+  done < <(grep -oE "$re" "$REPO/extra.tpl" | sed -E 's/^export //; s/=$//')
+  if grep -q 'get-authorization-token' "$extra"; then
+    warn "~/.extra: has an old copy of the CodeArtifact code (now in codeartifact.zsh); remove it"; bad=1
+  fi
+  if (( bad )); then info "To fix: $fix"; return 1; fi
+  ok "~/.extra matches extra.tpl"
+}
+
 cmd_doctor() {
   info "Checking installation"
   local fail=0
@@ -209,7 +229,10 @@ cmd_doctor() {
   for c in brew zsh git starship eza bat rg fd gh delta; do
     command -v "$c" >/dev/null && ok "$c" || warn "$c missing"
   done
-  (( fail == 0 )) && ok "all good" || { err "doctor found issues"; return 1; }
+  local extra_ok=1
+  check_extra || extra_ok=0
+  (( fail == 0 )) || { err "doctor found issues"; return 1; }
+  if (( extra_ok )); then ok "all good"; else warn "links are fine, but ~/.extra needs attention"; fi
 }
 
 cmd_update() {

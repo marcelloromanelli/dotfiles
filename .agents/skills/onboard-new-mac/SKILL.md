@@ -75,7 +75,7 @@ Set:
 ```ini
 [user]
     name = marcelloromanelli
-    email = marcello.romanelli@getyourguide.com
+    email = you@company.com
     signingkey = ssh-ed25519 AAAA...           # paste from 1Password
 
 [gpg]
@@ -164,7 +164,7 @@ cat ~/Library/Logs/dotfiles-autopull.log  # shows it ran on login
 | --- | --- |
 | `./install.sh brew` hangs forever | `mas` requires App Store sign-in. Open App Store and sign in, then re-run. |
 | `op inject` fails with "no such item" | The 1Password item referenced in `extra.tpl` doesn't exist in this user's vault. Create it or remove the line. |
-| First shell takes 30+ seconds | Probably an unexpired AWS SSO session OR no SSO session at all. Run `aws sso login --profile production/developer`, then `ca-refresh`. |
+| First shell takes 30+ seconds | Shell start never calls AWS, so look for old token code in `~/.extra` (`dots doctor` reports it). To fetch a token, run `ca-refresh`. |
 | LaunchAgent never runs | `launchctl print gui/$UID/com.marcello.dotfiles-autopull` to inspect. If `state = not loaded`, run `./install.sh launchd` again. |
 | `git push` asks for password | SSH agent isn't reachable. Verify 1Password → Developer → SSH agent is enabled and the key is in the vault. |
 

@@ -8,6 +8,10 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 # rely on the env vars they export (Databricks, AWS CodeArtifact, etc.).
 # =============================================================================
 [[ -r "$HOME/.extra" ]] && source "$HOME/.extra"
+# CodeArtifact token cache + ca-refresh (needs the _CA_AWS_* values from ~/.extra).
+_ca_src="${DOTFILES:-$HOME/projects/dotfiles}/codeartifact.zsh"
+[[ -r "$_ca_src" ]] && source "$_ca_src"
+unset _ca_src
 
 # =============================================================================
 # Oh My Zsh

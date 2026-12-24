@@ -23,7 +23,8 @@ conventions an agent must follow to make safe, correct changes.
 ├── Brewfile                shared brews (installed everywhere)
 ├── Brewfile.work           private SSH-only tap (gitignored)
 ├── Brewfile.local          per-machine brews (gitignored)
-├── extra.tpl               template for ~/.extra (op:// references)
+├── extra.tpl               template for ~/.extra (op:// references, values only)
+├── codeartifact.zsh        CodeArtifact token cache + ca-refresh (sourced by .zshrc)
 ├── gitconfig.local.example template for ~/.gitconfig.local (identity)
 ├── install.sh              symlink installer + brew/launchd/doctor/update subcommands
 ├── macos/defaults.sh       curated `defaults write` script (181 lines, opt-in)
@@ -68,7 +69,7 @@ the right command is `dots sync "<descriptive message>"`.
 `.githooks/pre-commit` is active in this repo (`core.hooksPath = .githooks`).
 It runs on every commit and will block:
 
-- `zsh -n` failures on `.zshrc` and `extra.tpl`
+- `zsh -n` failures on `.zshrc`, `extra.tpl` and `codeartifact.zsh`
 - `bash -n` failures on `install.sh`, `macos/defaults.sh`, `scripts/*.sh`,
   `.githooks/*`
 - Brewfile parse errors
@@ -214,7 +215,7 @@ Common culprits:
 - A new sync `eval "$(slow_command)"` in `.zshrc`. Always wrap in a
   presence check (`command -v X >/dev/null`) and cache when possible.
 - Anything that talks to AWS/network at startup. Use the
-  `_CA_CACHE_FILE` pattern in `extra.tpl` as a template for caching.
+  `_CA_CACHE_FILE` pattern in `codeartifact.zsh` as a template for caching.
 - Too many OMZ plugins. Audit `plugins=( ... )` in `.zshrc` periodically.
 
 ## Things never to do
@@ -222,6 +223,8 @@ Common culprits:
 - Don't use `git commit --no-verify` (skips the pre-commit hook) without
   explicit user permission. If the hook is wrong, fix it.
 - Don't add tracked secrets. Always use `extra.tpl` + 1Password.
+- Don't put code in `extra.tpl`. `~/.extra` is a generated copy that is never
+  updated automatically, so fixes there don't reach any laptop.
 - Don't add a `cask` to `Brewfile` that uses a private/SSH-only tap. That
   belongs in `Brewfile.work`.
 - Don't `rm -rf ~/.dotfiles-backup` without checking — that's where install.sh
